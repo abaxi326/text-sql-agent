@@ -1,0 +1,127 @@
+DASHBOARD_NAME,VIEW_NAME,ATTRIBUTE_CODE,ATTRIBUTE_VALUE,ATTRIBUTE_DESC,SQL Query
+Sales,Monthly Sales Trend,date_granularity,month,Aggregate Sales_Value by calendar month from Transaction_Date.,"SELECT strftime('%Y-%m', Transaction_Date) AS month,
+       SUM(Sales_Value) AS total_sales
+FROM pharma_sales
+GROUP BY month
+ORDER BY month;"
+Sales,Regional Sales,allowed_regions,"East, West, North, South",Regions to include in dashboards and filters.,"SELECT Region,
+       SUM(Sales_Value) AS total_sales
+FROM pharma_sales
+WHERE Region IN ('East','West','North','South')
+GROUP BY Region
+ORDER BY total_sales DESC;"
+Sales,Top Prescribers,top_n,5,Show top N prescribers ranked by total Sales_Value.,"SELECT Prescriber_ID,
+       SUM(Sales_Value) AS total_sales
+FROM pharma_sales
+GROUP BY Prescriber_ID
+ORDER BY total_sales DESC
+LIMIT 5;"
+Sales,High Value Transactions,high_value_threshold,50000,Transactions with Sales_Value >= threshold are flagged as high-value.,"SELECT *
+FROM pharma_sales
+WHERE Sales_Value >= 50000
+ORDER BY Sales_Value DESC;"
+Sales,Drug Class Contribution,include_drug_classes,"Oncology, Immunology, Vaccine",Include only these Drug_Class values in contribution chart.,"SELECT Drug_Class,
+       SUM(Sales_Value) AS total_sales,
+       ROUND(100.0 * SUM(Sales_Value) / (SELECT SUM(Sales_Value) FROM pharma_sales), 2) AS pct_contribution
+FROM pharma_sales
+WHERE Drug_Class IN ('Oncology','Immunology','Vaccine')
+GROUP BY Drug_Class
+ORDER BY total_sales DESC;"
+Sales,Channel Mix,allowed_channels,"Hospital, Retail, Online",Channels included in channel-wise sales breakdowns.,"SELECT Channel,
+       SUM(Sales_Value) AS total_sales
+FROM pharma_sales
+WHERE Channel IN ('Hospital','Retail','Online')
+GROUP BY Channel
+ORDER BY total_sales DESC;"
+Sales,New vs Repeat Patients,new_patient_lookback_days,365,A patient is 'new' if their first transaction is within the last N days relative to max(Transaction_Date) in dataset.,"WITH stats AS (
+    SELECT MAX(Transaction_Date) AS max_date FROM pharma_sales
+),
+first_tx AS (
+    SELECT Patient_ID, MIN(Transaction_Date) AS first_date
+    FROM pharma_sales
+    GROUP BY Patient_ID
+)
+SELECT
+    SUM(CASE WHEN julianday(first_date) >= julianday((SELECT max_date FROM stats)) - 365 THEN 1 ELSE 0 END) AS new_patients,
+    SUM(CASE WHEN julianday(first_date)  < julianday((SELECT max_date FROM stats)) - 365 THEN 1 ELSE 0 END) AS repeat_patients
+FROM first_tx;"
+Sales,Price Reference,unit_price_reference,embedded,Compute reference unit price per Drug_Name from data (avg unit price).,"SELECT Drug_Name,
+       ROUND(AVG(1.0 * Sales_Value / Units_Sold), 2) AS avg_unit_price
+FROM pharma_sales
+GROUP BY Drug_Name
+ORDER BY Drug_Name;"
+Sales,Outlier Handling,cap_percentile,99,Compute the 99th percentile of Sales_Value and show capped values for visualization.,"WITH ordered AS (
+    SELECT Sales_Value,
+           ROW_NUMBER() OVER (ORDER BY Sales_Value) AS rn,
+           COUNT(*) OVER () AS cnt
+    FROM pharma_sales
+),
+pctl AS (
+    SELECT Sales_Value AS p99
+    FROM ordered
+    WHERE rn = CAST(0.99 * cnt AS INT) + 1
+)
+SELECT ps.Transaction_ID,
+       ps.Sales_Value,
+       (SELECT p99 FROM pctl) AS p99_value,
+       CASE WHEN ps.Sales_Value > (SELECT p99 FROM pctl) THEN (SELECT p99 FROM pctl) ELSE ps.Sales_Value END AS Sales_Value_capped
+FROM pharma_sales ps
+ORDER BY ps.Sales_Value DESC
+LIMIT 50;"
+Sales,Prescriber Coverage,min_transactions_per_prescriber,1,Count prescribers with at least N transactions.,"SELECT COUNT(*) AS covered_prescribers
+FROM (
+    SELECT Prescriber_ID, COUNT(*) AS tx_count
+    FROM pharma_sales
+    GROUP BY Prescriber_ID
+    HAVING COUNT(*) >= 1
+) t;"
+data quality,Patient_ID Completeness,allow_null_patient_id,false,Patient_ID must not be null or blank. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Patient_ID IS NULL OR TRIM(Patient_ID) = '';"
+data quality,Unique Transaction IDs,unique_key,Transaction_ID,Transaction_ID must be unique. Returns duplicate keys with counts.,"SELECT Transaction_ID, COUNT(*) AS dup_count
+FROM pharma_sales
+GROUP BY Transaction_ID
+HAVING COUNT(*) > 1
+ORDER BY dup_count DESC, Transaction_ID;"
+data quality,Valid Transaction Date Range,transaction_date_range,"2019-01-01, 2025-12-31",Returns rows with Transaction_Date outside the allowed range (inclusive).,"SELECT *
+FROM pharma_sales
+WHERE date(Transaction_Date) < date('2019-01-01')
+   OR date(Transaction_Date) > date('2025-12-31');"
+data quality,Positive Units Sold,min_units_sold,1,Units_Sold must be >= 1. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Units_Sold < 1;"
+data quality,Positive Sales Value,min_sales_value,1,Sales_Value must be > 0. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Sales_Value <= 0;"
+data quality,Allowed Drug Names,allowed_drug_names,"Imatinib, Sunitinib, Regorafenib, Nilotinib, Dasatinib, Rituximab, Adalimumab, Infliximab, BNT162b2, ChAdOx1",Drug_Name must be in the controlled list. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Drug_Name NOT IN ('Imatinib','Sunitinib','Regorafenib','Nilotinib','Dasatinib',
+                        'Rituximab','Adalimumab','Infliximab','BNT162b2','ChAdOx1');"
+data quality,Prescriber_ID Completeness,allow_null_prescriber_id,false,Prescriber_ID must not be null or blank. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Prescriber_ID IS NULL OR TRIM(Prescriber_ID) = '';"
+data quality,Region Valid Values,allowed_regions,"East, West, North, South",Region must be one of the allowed values. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Region NOT IN ('East','West','North','South');"
+data quality,Channel Valid Values,allowed_channels,"Hospital, Retail, Online",Channel must be one of the allowed values. Returns violating rows.,"SELECT *
+FROM pharma_sales
+WHERE Channel NOT IN ('Hospital','Retail','Online');"
+data quality,Sales Formula Consistency,sales_formula,Sales_Value = Units_Sold x Unit_Price(Drug_Name),Recompute Sales_Value using embedded reference unit price per drug and return mismatches.,"WITH recompute AS (
+    SELECT *,
+           CASE Drug_Name
+                WHEN 'Imatinib'   THEN 250
+                WHEN 'Sunitinib'  THEN 300
+                WHEN 'Regorafenib' THEN 280
+                WHEN 'Nilotinib'  THEN 260
+                WHEN 'Dasatinib'  THEN 270
+                WHEN 'Rituximab'  THEN 500
+                WHEN 'Adalimumab' THEN 450
+                WHEN 'Infliximab' THEN 400
+                WHEN 'BNT162b2'   THEN 150
+                WHEN 'ChAdOx1'    THEN 100
+           END AS Unit_Price_Ref
+    FROM pharma_sales
+)
+SELECT *
+FROM recompute
+WHERE Sales_Value != Units_Sold * Unit_Price_Ref;"
